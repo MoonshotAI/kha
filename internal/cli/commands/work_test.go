@@ -182,7 +182,7 @@ func TestWorkPollWithUserKey(t *testing.T) {
 		t.Fatalf("recorded query %q: %v", gotQuery, err)
 	}
 	for k, want := range map[string]string{
-		"worker_id": "worker-1", "block_ms": "500", "lease_ttl_ms": "60000", "reclaim_older_than_ms": "10000",
+		"worker_id": "worker-1", "worker_version": "1", "block_ms": "500", "lease_ttl_ms": "60000", "reclaim_older_than_ms": "10000",
 	} {
 		if got := q.Get(k); got != want {
 			t.Errorf("query %s = %q, want %q (raw: %s)", k, got, want, gotQuery)
@@ -200,6 +200,7 @@ func TestWorkPollWithUserKey(t *testing.T) {
 
 	for _, extra := range [][]string{
 		{},
+		{"--worker-id", "worker-1", "--worker-version", "1"},
 		{"--worker-id", "worker-1", "--block", "1s"},
 	} {
 		_, _, err = runCmd(t, "", append([]string{"environments", "work", "poll", "env_1",
@@ -254,7 +255,7 @@ func TestWorkPollWithWorkKeyFile(t *testing.T) {
 	if stdout != "" {
 		t.Errorf("stdout = %q, want empty on 204", stdout)
 	}
-	if !strings.Contains(stderr, "no queued work") {
+	if !strings.Contains(stderr, "no compatible work") {
 		t.Errorf("stderr = %q, want the no-work note", stderr)
 	}
 }

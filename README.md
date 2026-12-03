@@ -310,6 +310,8 @@ for event, err := range client.Sessions.Events(ctx, "sesn_...", kha.WithDeltas(t
 
 See [pkg.go.dev](https://pkg.go.dev/github.com/MoonshotAI/kha) for the stream recovery options.
 
+When rendering `agent.tool_result` events, prefer `ToolResult.StructuredContent` when non-empty (populated only by tools that provide a separate display view, such as `save_artifact` artifact cards or media/search summaries); when `StructuredContent` is empty (`[]`) — including plain-text built-in tools, self-hosted worker tools, MCP tools, and failed calls without display blocks — fall back to `ToolResult.Content` (which carries model-facing output, any agent-configured `result_hint` text block appended on a successful call, and raw error details when `IsError` is `true`).
+
 ### Waiting for Asynchronous Work and Retry Safety
 
 KHA includes dedicated waiters for asynchronous platform operations:
@@ -411,6 +413,31 @@ if err != nil {
 ```
 
 `kha.ParseWebhookEvent` decodes an already-verified payload into a typed `TriggerWebhookEvent`.
+
+### Managing and verifying project Webhooks
+
+Use `client.Webhooks` to create, list, update, and delete project Webhooks, and to rotate signing secrets. New endpoints start disabled: save the returned secret, configure your receiver, then enable the endpoint. Create and rotation responses reveal the secret once and use `Cache-Control: no-store`.
+
+Disabling an endpoint, manually or automatically, or deleting it only stops capture of future business events. Previously captured deliveries and retries continue using their original URL, signing secret, and event. Use `client.Webhooks.All(ctx, kha.ListWebhooksRequest{})` to iterate project configurations.
+
+The signing protocol and `whsec_<base64>` secret format follow the [Standard Webhooks specification](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md). `kha.VerifyProjectWebhookSignature` accepts the full project secret and decodes its 32-byte key before verifying HMAC-SHA256. Verify the unmodified request bytes before parsing the generated event union:
+
+```go
+if err := kha.VerifyProjectWebhookSignature(secret,
+	r.Header.Get("Webhook-Id"), r.Header.Get("Webhook-Timestamp"),
+	r.Header.Get("Webhook-Signature"), body); err != nil {
+	return err
+}
+var event kha.WebhookEvent
+if err := json.Unmarshal(body, &event); err != nil { // encoding/json/v2
+	return err
+}
+if change := event.Data.AsAgentUpdatedEventData(); change != nil {
+	fmt.Println(change.ID, change.ProjectID)
+}
+```
+
+The timestamp must be within five minutes; any matching `v1` signature is accepted. Failures return `*kha.WebhookVerificationError`. Deduplicate by `event.ID` after verification and return 2xx only after reliably saving the event. Queued retries retain the old key, so keep old verification keys during rotation. Delivery may be duplicated, out of order, or lost; query resources to reconcile current state.
 
 ---
 

@@ -122,3 +122,75 @@ func TestCompatTodoWrite(t *testing.T) {
 		t.Fatalf("field mismatch: %+v", todo)
 	}
 }
+
+func TestCompatRead(t *testing.T) {
+	sample := `{"file_path":"/tmp/a.txt","view_range":[2,10]}`
+	var args readArgs
+	assertKeysCovered(t, sample, &args)
+	if err := json.Unmarshal([]byte(sample), &args); err != nil {
+		t.Fatal(err)
+	}
+	if args.FilePath != "/tmp/a.txt" || len(args.ViewRange) != 2 || args.ViewRange[0] != 2 || args.ViewRange[1] != 10 {
+		t.Fatalf("field mismatch: %+v", args)
+	}
+	var minimal readArgs
+	if err := json.Unmarshal([]byte(`{"file_path":"/tmp/a.txt"}`), &minimal); err != nil {
+		t.Fatal(err)
+	}
+	if minimal.ViewRange != nil {
+		t.Fatalf("view_range should stay nil when omitted: %+v", minimal)
+	}
+}
+
+func TestCompatEdit(t *testing.T) {
+	sample := `{"file_path":"/tmp/a.txt","old_string":"foo","new_string":"bar","replace_all":true}`
+	var args editArgs
+	assertKeysCovered(t, sample, &args)
+	if err := json.Unmarshal([]byte(sample), &args); err != nil {
+		t.Fatal(err)
+	}
+	if args.FilePath != "/tmp/a.txt" || args.OldString != "foo" || args.NewString != "bar" || !args.ReplaceAll {
+		t.Fatalf("field mismatch: %+v", args)
+	}
+	var minimal editArgs
+	if err := json.Unmarshal([]byte(`{"file_path":"/tmp/a.txt","old_string":"foo","new_string":"bar"}`), &minimal); err != nil {
+		t.Fatal(err)
+	}
+	if minimal.ReplaceAll {
+		t.Fatalf("replace_all should default to false: %+v", minimal)
+	}
+}
+
+func TestCompatGlob(t *testing.T) {
+	sample := `{"pattern":"**/*.go","path":"/tmp/repo"}`
+	var args globArgs
+	assertKeysCovered(t, sample, &args)
+	if err := json.Unmarshal([]byte(sample), &args); err != nil {
+		t.Fatal(err)
+	}
+	if args.Pattern != "**/*.go" || args.Path != "/tmp/repo" {
+		t.Fatalf("field mismatch: %+v", args)
+	}
+}
+
+func TestCompatGrep(t *testing.T) {
+	sample := `{"pattern":"foo","path":"/tmp/repo","glob":"*.go","type":"go","-i":true,"output_mode":"content","-A":2,"-B":1,"-C":3,"context":4,"-n":false,"multiline":true,"head_limit":20,"offset":5}`
+	var args grepArgs
+	assertKeysCovered(t, sample, &args)
+	if err := json.Unmarshal([]byte(sample), &args); err != nil {
+		t.Fatal(err)
+	}
+	if args.Pattern != "foo" || args.Path != "/tmp/repo" || args.Glob != "*.go" || args.Type != "go" ||
+		!args.IgnoreCase || args.OutputMode != "content" || args.After != 2 || args.Before != 1 ||
+		args.ContextC != 3 || args.Context != 4 || args.LineNumbers == nil || *args.LineNumbers ||
+		!args.Multiline || args.HeadLimit != 20 || args.Offset != 5 {
+		t.Fatalf("field mismatch: %+v", args)
+	}
+	var minimal grepArgs
+	if err := json.Unmarshal([]byte(`{"pattern":"foo"}`), &minimal); err != nil {
+		t.Fatal(err)
+	}
+	if minimal.Pattern != "foo" || minimal.Path != "" || minimal.LineNumbers != nil {
+		t.Fatalf("defaults mismatch: %+v", minimal)
+	}
+}

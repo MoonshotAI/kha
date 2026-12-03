@@ -33,12 +33,12 @@ go run ./cmd/kha docs sessions send
   - `tool_runner.go`: `Sessions.RunTools`, which answers custom tool calls and tool confirmations from the Session event stream.
   - `retry.go`: Idempotency-aware retry transport (`GET`/`HEAD` excluding `WorkItems.Poll`, plus allowlisted JSON writes carrying an explicit `Idempotency-Key`).
   - `errors.go`: `ErrorDetails`, `HTTPError`, `IsProtocolError`, and HTTP status helpers (`IsNotFound`, `IsRateLimited`, etc.).
-  - `webhook.go`: `UnwrapWebhook`, `VerifyWebhookSignature`, and `ParseWebhookEvent` for standard-webhooks HMAC-SHA256 verification and typed Trigger notification payloads.
+  - `webhook.go`: Project Webhook pagination and signature verification, plus `UnwrapWebhook`, `VerifyWebhookSignature`, and `ParseWebhookEvent` for standard-webhooks HMAC-SHA256 verification and typed Trigger notification payloads.
 - **`internal/`**:
   - `httpcodec/`, `jsoncodec/`, `optional/`, `stream/`, `transport/`, `validate/`: Generated runtime helpers (`*.gen.go`).
   - `cli/`: CLI command tree (`commands/`), output formatters (`output/`, `render/`), profile/keychain config (`config/`), tunnel agent (`tunnel/`), and the embedded AI coding assistant skill (`commands/skill/kha/`).
   - `genlayout/`: Generation step that merges the per-tag root files emitted by the generator into the compact `*.gen.go` layout.
-- **`worker/` & `tools/`**: Public packages for the self-hosted environment worker poll/run loop and its sandbox tool executors (`read_file`, `write_file`, `edit_file`, `shell`, `todo_*` from `default_toolset_20260901`; `read`, `write`, `edit`, `bash`, `glob`, `grep` from `default_toolset_20261101`). Their exported surface, lease handling, and write-back rules are public API: review every exported change and record it in the CHANGELOG.
+- **`worker/` & `tools/`**: Public packages for the self-hosted environment worker poll/run loop and its sandbox tool executors (`read_file`, `write_file`, `edit_file`, `shell`, `todo_*` from `agent_toolset_20260901`; `read`, `write`, `edit`, `bash`, `glob`, `grep` from `agent_toolset_20261101`). Their exported surface, lease handling, and write-back rules are public API: review every exported change and record it in the CHANGELOG.
 - **`docs/zh-CN/`**: Simplified Chinese README and CHANGELOG.
 - **`cmd/kha/`**: CLI `main` package.
 - **`deploy/`**: `install.sh`, `install.ps1`, and installer verification tests.

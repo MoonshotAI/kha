@@ -25,6 +25,10 @@ var ErrLeaseLost = errors.New("worker lease lost")
 const (
 	pollBackoffInitial = time.Second
 	pollBackoffMax     = 30 * time.Second
+	// pollTimeoutSlack keeps the Poll deadline beyond the server long-poll window.
+	pollTimeoutSlack = 15 * time.Second
+	// requestTimeout bounds one worker loop API call.
+	requestTimeout = 30 * time.Second
 	// worker run accepts no local lease parameter, so use the platform default
 	// until the first Heartbeat response provides ttl_seconds.
 	defaultLeaseTTL      = 300 * time.Second

@@ -65,8 +65,7 @@ func RunOneWork(ctx context.Context, cfg RunConfig, ref WorkRef) error {
 	defer cancel()
 	runCtx, stopRunner := context.WithCancelCause(ctx)
 	defer stopRunner(nil)
-	r := newRunner(cfg.Client, ref.SessionID, cfg.Executor, cfg.Workdir, log,
-		cfg.PollInterval, cfg.ToolTimeout, cfg.MaxIdle, cfg.SendWindow, stopRunner)
+	defer tools.CleanupBashOutputs(ref.SessionID)
 	hb := &heartbeat{client: cfg.Client, ref: ref, log: log}
 	ready := make(chan struct{})
 	go hb.loop(ctx, cancel, ready, stopRunner)
@@ -79,6 +78,34 @@ func RunOneWork(ctx context.Context, cfg RunConfig, ref WorkRef) error {
 		}
 		return ctx.Err()
 	}
+	workdir, prepareErr := resolveWorkdir(cfg.Workdir)
+	var prepared []string
+	if prepareErr == nil && !errors.Is(context.Cause(runCtx), errStopRequested) {
+		prepared, prepareErr = prepareSkills(runCtx, cfg.Client, ref.SessionID, workdir)
+	}
+	if prepareErr != nil {
+		if hbErr := hb.failure(); hbErr != nil {
+			return hbErr
+		}
+		if isLeaseLost(prepareErr) || errors.Is(context.Cause(runCtx), ErrLeaseLost) {
+			return ErrLeaseLost
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !errors.Is(context.Cause(runCtx), errStopRequested) {
+			return fmt.Errorf("kha worker: skill preparation failed, abandoning work item: %w", prepareErr)
+		}
+	}
+	if len(prepared) > 0 {
+		defer func() {
+			if err := cleanupPreparedSkills(workdir, prepared); err != nil {
+				log.WarnContext(ctx, "skill cleanup failed", "error", err)
+			}
+		}()
+	}
+	r := newRunner(cfg.Client, ref.SessionID, cfg.Executor, workdir, log,
+		cfg.PollInterval, cfg.ToolTimeout, cfg.MaxIdle, cfg.SendWindow, stopRunner)
 	for {
 		runErr := r.run(runCtx)
 		stopping := errors.Is(context.Cause(runCtx), errStopRequested)
@@ -141,15 +168,19 @@ func (h *heartbeat) failure() error {
 // Record lease rejection so callers can distinguish it from parent cancellation.
 func (h *heartbeat) loop(ctx context.Context, cancel context.CancelFunc, ready chan<- struct{}, stopRunner context.CancelCauseFunc) {
 	defer cancel()
-	interval := max(h.ref.LeaseTTL/2, minHeartbeatInterval)
-	if h.ref.LeaseTTL <= 0 {
-		interval = defaultLeaseTTL / 2
+	ttl := h.ref.LeaseTTL
+	if ttl <= 0 {
+		ttl = defaultLeaseTTL
 	}
+	interval := max(ttl/2, minHeartbeatInterval)
+	lastSuccess := time.Now()
 	for ctx.Err() == nil {
-		result, err := h.client.WorkItems.Heartbeat(ctx, kha.HeartbeatWorkItemHTTPRequest{EnvironmentID: h.ref.EnvironmentID, ID: h.ref.WorkID, Body: &kha.HeartbeatWorkItemRequest{
+		callCtx, callCancel := context.WithTimeout(ctx, requestTimeout)
+		result, err := h.client.WorkItems.Heartbeat(callCtx, kha.HeartbeatWorkItemHTTPRequest{EnvironmentID: h.ref.EnvironmentID, ID: h.ref.WorkID, Body: &kha.HeartbeatWorkItemRequest{
 			WorkerID:   h.ref.WorkerID,
 			Generation: h.ref.Generation,
 		}})
+		callCancel()
 		hb := result.Body
 		if err != nil && !retryable(err) {
 			h.log.WarnContext(ctx, "heartbeat rejected, abandoning work item", "error", err)
@@ -161,11 +192,18 @@ func (h *heartbeat) loop(ctx context.Context, cancel context.CancelFunc, ready c
 		}
 		var delay time.Duration
 		if err != nil {
+			if time.Since(lastSuccess) > ttl {
+				h.log.WarnContext(ctx, "heartbeat lease expired, abandoning work item", "ttl", ttl, "error", err)
+				h.setFailure(ErrLeaseLost)
+				return
+			}
 			h.log.WarnContext(ctx, "heartbeat failed, quick retry", "error", err)
 			delay = max(interval/8, heartbeatQuickRetry)
 		} else {
+			lastSuccess = time.Now()
 			if hb.TTLSeconds > 0 {
-				interval = max(time.Duration(hb.TTLSeconds)*time.Second/2, minHeartbeatInterval)
+				ttl = time.Duration(hb.TTLSeconds) * time.Second
+				interval = max(ttl/2, minHeartbeatInterval)
 			}
 			// Convergence takes effect immediately: this beat waits using the new
 			// interval. Otherwise, when LeaseTTL is unknown (on-work child), the second

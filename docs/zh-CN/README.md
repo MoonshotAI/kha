@@ -326,6 +326,8 @@ for event, err := range client.Sessions.Events(ctx, "sesn_...", kha.WithDeltas(t
 
 事件流自动处理心跳、去重、`Last-Event-ID` 断线重连与过期 cursor 的历史回补；恢复选项见 [pkg.go.dev](https://pkg.go.dev/github.com/MoonshotAI/kha)。
 
+渲染 `agent.tool_result` 事件时，若 `ToolResult.StructuredContent` 非空则优先展示该字段（仅提供独立展示视图的工具会填充，例如 `save_artifact` 产物卡片或媒体、搜索摘要）；当 `StructuredContent` 为空切片（`[]`）时——包括纯文本内置工具、自托管 worker 工具、MCP 工具以及无展示块的失败调用——须回退读取 `ToolResult.Content`（该字段包含模型向输出、调用成功时追加的智能体配置 `result_hint` 文本块，以及 `IsError` 为 `true` 时的原始错误详情）。
+
 ### 异步等待器（Waiter）与安全重试
 
 SDK 为常见的异步操作内置了开箱即用的等待器：
@@ -448,6 +450,31 @@ if err != nil {
 ```
 
 已验签的 payload 可用 `kha.ParseWebhookEvent` 解码为类型化的 `TriggerWebhookEvent`。
+
+### 管理与校验项目级 Webhook
+
+使用 `client.Webhooks` 创建、查询、更新、删除项目级 Webhook，以及轮换签名密钥。新端点初始处于禁用状态：先保存创建时返回的密钥并配置接收端，再启用端点。创建与换钥响应只展示一次密钥，并带有 `Cache-Control: no-store`。
+
+手动禁用、自动禁用或删除端点只会停止捕获后续业务事件，已捕获事件及其重试仍使用原地址、原签名密钥和原事件内容。使用 `client.Webhooks.All(ctx, kha.ListWebhooksRequest{})` 迭代项目配置。
+
+签名协议和 `whsec_<base64>` 密钥格式遵循 [Standard Webhooks 规范](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md)。`kha.VerifyProjectWebhookSignature` 接受完整项目密钥，解码出 32 字节密钥后验证 HMAC-SHA256。先校验未经修改的请求字节，再解析生成的事件 union：
+
+```go
+if err := kha.VerifyProjectWebhookSignature(secret,
+	r.Header.Get("Webhook-Id"), r.Header.Get("Webhook-Timestamp"),
+	r.Header.Get("Webhook-Signature"), body); err != nil {
+	return err
+}
+var event kha.WebhookEvent
+if err := json.Unmarshal(body, &event); err != nil { // encoding/json/v2
+	return err
+}
+if change := event.Data.AsAgentUpdatedEventData(); change != nil {
+	fmt.Println(change.ID, change.ProjectID)
+}
+```
+
+时间戳必须位于正负 5 分钟内，任意匹配的 `v1` 签名都可验证通过。校验失败返回 `*kha.WebhookVerificationError`。验签后按 `event.ID` 去重，可靠保存事件后再返回 2xx。队列中的重试继续使用旧密钥，换钥期间应保留旧验签密钥。投递可能重复、乱序或丢失，应查询资源以对齐当前状态。
 
 ---
 

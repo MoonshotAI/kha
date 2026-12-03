@@ -9,16 +9,20 @@ import (
 
 // Call is a model tool invocation.
 type Call struct {
-	// Name is one of read_file, write_file, edit_file, shell, todo_read, or todo_write.
+	// Name is a local sandbox tool from agent_toolset_20260901 (read_file,
+	// write_file, edit_file, shell, todo_read, todo_write) or
+	// agent_toolset_20261101 (read, write, edit, bash, glob, grep).
 	Name string
 	// Input fields must match the platform schema for the named tool.
 	Input json.RawMessage
-	// Workdir is the shell cwd and roots session-isolated todo files. File tools
-	// require absolute paths, matching their platform schemas.
+	// Workdir is the shell/bash cwd and the root for relative file, search, and
+	// todo paths. It is also exported as KHA_WORKDIR for each shell/bash call.
 	Workdir string
-	// SessionID isolates todo storage between Sessions sharing a worker.
-	// Empty selects the default file in tests.
+	// SessionID isolates todo storage and bash full-output files between
+	// Sessions sharing a worker. Empty selects the default file in tests.
 	SessionID string
+	// ThreadID isolates per-thread bash full-output files across child Threads.
+	ThreadID string
 }
 
 const (

@@ -19,6 +19,13 @@ const (
 	toolShell     = "shell"
 	toolTodoRead  = "todo_read"
 	toolTodoWrite = "todo_write"
+
+	toolRead  = "read"
+	toolWrite = "write"
+	toolEdit  = "edit"
+	toolBash  = "bash"
+	toolGlob  = "glob"
+	toolGrep  = "grep"
 )
 
 // IsSandboxTool reports whether the worker executes name locally. Keep this
@@ -26,7 +33,8 @@ const (
 // calls until tool_timeout or hides child calls from the worker.
 func IsSandboxTool(name string) bool {
 	switch name {
-	case toolReadFile, toolWriteFile, toolEditFile, toolShell, toolTodoRead, toolTodoWrite:
+	case toolReadFile, toolWriteFile, toolEditFile, toolShell, toolTodoRead, toolTodoWrite,
+		toolRead, toolWrite, toolEdit, toolBash, toolGlob, toolGrep:
 		return true
 	}
 	return false
@@ -46,12 +54,16 @@ const (
 type executor struct {
 	// Non-positive values use defaultShellTimeout.
 	shellTimeout time.Duration
-	// todoMu protects the only mutable state shared across concurrent calls;
+	// todoMu protects shared session todo files across concurrent calls;
 	// without it, writes could interleave and reads could observe partial files.
 	todoMu sync.Mutex
+	// editSem serializes concurrent edit calls on the same executor so parallel
+	// tool executions do not lose updates; buffered size 1 enables ctx-aware locking.
+	editSem chan struct{}
 }
 
-// NewExecutor returns an Executor for the six local tools.
+// NewExecutor returns an Executor for the local sandbox tools from
+// agent_toolset_20260901 and agent_toolset_20261101.
 // Non-positive timeouts use defaultShellTimeout; unknown tool names make Execute
 // return a Go error. The CLI reserves one-fifth of --tool-timeout so the shell
 // fails first with a deterministic error.
@@ -59,7 +71,19 @@ func NewExecutor(shellTimeout time.Duration) Executor {
 	if shellTimeout <= 0 {
 		shellTimeout = defaultShellTimeout
 	}
-	return &executor{shellTimeout: shellTimeout}
+	return &executor{
+		shellTimeout: shellTimeout,
+		editSem:      make(chan struct{}, 1),
+	}
+}
+
+func (e *executor) acquireEditLock(ctx context.Context) (func(), error) {
+	select {
+	case e.editSem <- struct{}{}:
+		return func() { <-e.editSem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (e *executor) Execute(ctx context.Context, call Call) (Result, error) {
@@ -67,7 +91,7 @@ func (e *executor) Execute(ctx context.Context, call Call) (Result, error) {
 	case toolReadFile:
 		return e.readFile(ctx, call)
 	case toolWriteFile:
-		return e.writeFile(ctx, call)
+		return e.writeFile(ctx, call, false)
 	case toolEditFile:
 		return e.editFile(ctx, call)
 	case toolShell:
@@ -76,6 +100,18 @@ func (e *executor) Execute(ctx context.Context, call Call) (Result, error) {
 		return e.todoRead(ctx, call)
 	case toolTodoWrite:
 		return e.todoWrite(ctx, call)
+	case toolRead:
+		return e.read(ctx, call)
+	case toolWrite:
+		return e.writeFile(ctx, call, true)
+	case toolEdit:
+		return e.edit(ctx, call)
+	case toolBash:
+		return e.bash(ctx, call)
+	case toolGlob:
+		return e.glob(ctx, call)
+	case toolGrep:
+		return e.grep(ctx, call)
 	default:
 		return Result{}, fmt.Errorf("tools: unknown tool %q", call.Name)
 	}
@@ -97,11 +133,15 @@ func textResult(text string) Result {
 // Windows requires a drive-rooted or UNC path; /foo, \foo, and C:foo depend on
 // the current drive or directory and are rejected. The second return value
 // reports whether a failure result was produced.
-func requireAbsPath(filePath string) (Result, bool) {
-	if !filepath.IsAbs(filePath) {
-		return errResult("Error: the path %s is not absolute. Please provide a valid path.", filePath), true
+func requireAbsPath(filePath, workdir string) (string, Result, bool) {
+	mapped, err := resolveWorkdirPath(filePath, workdir)
+	if err != nil {
+		return "", errResult("Error: %v", err), true
 	}
-	return Result{}, false
+	if !filepath.IsAbs(mapped) {
+		return "", errResult("Error: the path %s is not absolute. Please provide a valid path.", mapped), true
+	}
+	return mapped, Result{}, false
 }
 
 // write_file cannot use statFile because its missing-file branch must create

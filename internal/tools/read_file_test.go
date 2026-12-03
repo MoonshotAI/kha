@@ -29,11 +29,9 @@ func TestReadFileOK(t *testing.T) {
 		t.Fatalf("unexpected error result: %+v", res)
 	}
 	content := onlyText(t, res.Content)
-	if !strings.HasPrefix(content, "Here's the result of running `cat -n` on "+p+":\n") {
-		t.Fatalf("content missing cat -n prefix:\n%s", content)
-	}
-	if !strings.Contains(content, "     1\talpha") || !strings.Contains(content, "     5\tepsilon") {
-		t.Fatalf("content missing numbered lines:\n%s", content)
+	want := "1\talpha\n2\tbeta\n3\tgamma\n4\tdelta\n5\tepsilon"
+	if content != want {
+		t.Fatalf("content = %q, want %q", content, want)
 	}
 }
 
@@ -45,9 +43,9 @@ func TestReadFileOffsetLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := onlyText(t, res.Content)
-	want := "     2\tl2\n     3\tl3"
-	if !strings.Contains(content, want) {
-		t.Fatalf("expect %q in %q", want, content)
+	want := "2\tl2\n3\tl3"
+	if content != want {
+		t.Fatalf("content = %q, want %q", content, want)
 	}
 }
 
@@ -66,8 +64,8 @@ func TestReadFileDefaultLimit(t *testing.T) {
 	if got := strings.Count(content, "\tline"); got != defaultReadMaxLine {
 		t.Fatalf("expect %d numbered lines, got %d", defaultReadMaxLine, got)
 	}
-	if !strings.Contains(content, "  1000\tline1000") {
-		t.Fatalf("last line should be line1000:\n%.200s...", content)
+	if !strings.HasPrefix(content, "1\tline1\n") || !strings.HasSuffix(content, "\n1000\tline1000") {
+		t.Fatalf("unexpected numbered range:\n%.200s...", content)
 	}
 }
 

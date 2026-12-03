@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -47,6 +48,28 @@ func newTestPoller(t *testing.T, baseURL string, cfg PollConfig) *Poller {
 		t.Fatal(err)
 	}
 	return poller
+}
+
+func TestPollerAdvertisesWorkerVersion(t *testing.T) {
+	fake := newFakeWorkAPI(t)
+	var got string
+	fake.onPoll = func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query().Get("worker_version")
+		w.WriteHeader(http.StatusNoContent)
+	}
+	poller := newTestPoller(t, fake.serve(t), PollConfig{
+		Executor:       &fakeExecutor{},
+		QueueMaxIdle:   20 * time.Millisecond,
+		backoffInitial: 5 * time.Millisecond,
+		backoffMax:     10 * time.Millisecond,
+	})
+	if err := poller.Run(context.Background()); err != nil {
+		t.Fatalf("poller.Run = %v", err)
+	}
+	want := "1"
+	if got != want {
+		t.Fatalf("worker_version = %q, want %q", got, want)
+	}
 }
 
 // Ack must precede dispatch so heartbeats and settlement use the delivered session token and generation.
@@ -446,6 +469,116 @@ func TestPollerMaxIdleExcludesServeTime(t *testing.T) {
 	if got := fake.count("poll"); got < 2 {
 		t.Fatalf("poll count = %d, want >= 2: script execution time counted toward max-idle", got)
 	}
+}
+
+func TestPollerPollRequestTimeoutRetries(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		blockMs int
+		want    time.Duration
+	}{
+		{name: "default block", blockMs: 999, want: 999*time.Millisecond + 15*time.Second},
+		{name: "zero block", blockMs: 0, want: 15 * time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fake := newFakeWorkAPI(t)
+				hung := make(chan time.Duration, 1)
+				polls := 0
+				fake.onPoll = func(w http.ResponseWriter, r *http.Request) {
+					polls++
+					if polls == 1 {
+						start := time.Now()
+						<-r.Context().Done()
+						hung <- time.Since(start)
+						return
+					}
+					if polls == 2 {
+						_, _ = fmt.Fprint(w, workItemJSON("work_1", "sess_1", "queued", 3, testSecretBundle("swt-1")))
+						return
+					}
+					w.WriteHeader(http.StatusNoContent)
+				}
+				fake.onEvents = func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = fmt.Fprintf(w, `{"items":[%s]}`, sessionStatusJSON("evt_0", "idle"))
+				}
+				capture := &logCapture{}
+				poller := newTestPoller(t, fake.serveBubble(t), PollConfig{
+					Executor:       &fakeExecutor{},
+					BlockMs:        tt.blockMs,
+					QueueMaxIdle:   40 * time.Second,
+					SessionMaxIdle: 20 * time.Millisecond,
+					backoffInitial: time.Second,
+					backoffMax:     2 * time.Second,
+					Logger:         slog.New(capture),
+				})
+				ctx := t.Context()
+				if err := poller.Run(ctx); err != nil {
+					t.Fatalf("poller.Run = %v, want retry then queue-idle exit", err)
+				}
+				if ctx.Err() != nil {
+					t.Fatalf("poll timeout cancelled outer context: %v", ctx.Err())
+				}
+				if got := <-hung; got != tt.want {
+					t.Fatalf("hung poll cancelled after %s, want %s", got, tt.want)
+				}
+				if got := fake.count("ack"); got != 1 {
+					t.Fatalf("ack count = %d, want 1 (poller must serve work after poll timeout)", got)
+				}
+				if !capture.contains("work poll failed") {
+					t.Fatalf("missing poll retry warning, got %v", capture.msgs)
+				}
+			})
+		})
+	}
+}
+
+func TestPollerAckRequestTimeoutDropsDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := newFakeWorkAPI(t)
+		hung := make(chan time.Duration, 1)
+		polls := 0
+		fake.onPoll = func(w http.ResponseWriter, _ *http.Request) {
+			polls++
+			if polls == 1 {
+				_, _ = fmt.Fprint(w, workItemJSON("work_1", "sess_1", "queued", 3, testSecretBundle("swt-1")))
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}
+		fake.onAck = func(_ http.ResponseWriter, r *http.Request, _ string) {
+			start := time.Now()
+			<-r.Context().Done()
+			hung <- time.Since(start)
+		}
+		capture := &logCapture{}
+		poller := newTestPoller(t, fake.serveBubble(t), PollConfig{
+			Executor:       &fakeExecutor{},
+			QueueMaxIdle:   40 * time.Second,
+			backoffInitial: time.Second,
+			backoffMax:     2 * time.Second,
+			Logger:         slog.New(capture),
+		})
+		ctx := t.Context()
+		if err := poller.Run(ctx); err != nil {
+			t.Fatalf("poller.Run = %v, want queue-idle exit after ack timeout", err)
+		}
+		if got := <-hung; got != requestTimeout {
+			t.Fatalf("hung ack cancelled after %s, want %s", got, requestTimeout)
+		}
+		if !capture.contains("ack failed") {
+			t.Fatalf("missing ack failure warning, got %v", capture.msgs)
+		}
+		if got := fake.count("heartbeat"); got != 0 {
+			t.Fatalf("heartbeat calls = %d, want 0 after dropped delivery", got)
+		}
+		if got := fake.count("poll"); got < 2 {
+			t.Fatalf("poll calls = %d, want polling to continue after ack timeout", got)
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("ack timeout cancelled outer context: %v", ctx.Err())
+		}
+	})
 }
 
 func TestPollerRejectsPermanentFailure(t *testing.T) {

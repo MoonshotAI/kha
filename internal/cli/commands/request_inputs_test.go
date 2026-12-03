@@ -17,7 +17,7 @@ func TestAgentBindingsAndComplexRequestFiles(t *testing.T) {
 		name, want string
 		args       []string
 	}{
-		{"agent_create", `{"name":"a","model":"m","system":"prompt","metadata":{"team":"test"},"tools":[{"type":"agent_toolset","name":"default_toolset_20260901","configs":[{"name":"shell","enabled":false}]}]}`, []string{"agents", "create"}},
+		{"agent_create", `{"name":"a","model":"m","system":"prompt","metadata":{"team":"test"},"tools":[{"type":"agent_toolset","name":"agent_toolset_20260901","configs":[{"name":"shell","enabled":false}]}]}`, []string{"agents", "create"}},
 		{"agent_model", `{"name":"a","model":{"id":"m","reasoning_effort":"high","provider":"p"}}`, []string{"agents", "create"}},
 		{"agent_clear", `{"version":"7","plugins":[]}`, []string{"agents", "update", "agent_1"}},
 		{"environment_create", `{"name":"e","config":{"type":"cloud","networking":{"type":"limited","allow_package_managers":true}}}`, []string{"environments", "create"}},

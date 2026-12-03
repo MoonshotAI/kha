@@ -42,6 +42,9 @@ func (e *executor) shell(ctx context.Context, call Call) (Result, error) {
 		cmd.Dir = call.Workdir
 	}
 	cmd.Env = scrubEnv(os.Environ())
+	if call.Workdir != "" {
+		cmd.Env = append(cmd.Env, "KHA_WORKDIR="+call.Workdir)
+	}
 	// Bound output so commands such as `yes` cannot exhaust host memory before
 	// the timeout kills them; invalid UTF-8 is discarded when combining output.
 	byteLimit := defaultShellMaxLen * 4 // UTF-8 uses at most 4 bytes per character

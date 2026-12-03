@@ -44,9 +44,10 @@ var (
 			"lines to read.</NOTE>", defaultReadTotalLen)
 )
 
-// readFile matches cat -n output and the platform's truncation behavior. Media
-// and non-UTF-8 files return shell-extraction guidance because local multimodal
-// and server-side conversion are unavailable.
+// readFile matches the platform's unpadded numbered text output (`<line>\t<content>`,
+// without a wrapper header) and truncation behavior. Media and non-UTF-8 files
+// return shell-extraction guidance because local multimodal and server-side
+// conversion are unavailable.
 func (e *executor) readFile(ctx context.Context, call Call) (Result, error) {
 	var args readFileArgs
 	if err := parseArgs(call.Input, &args, "file_path"); err != nil {
@@ -61,8 +62,8 @@ func (e *executor) readFile(ctx context.Context, call Call) (Result, error) {
 		limit = *args.Limit
 	}
 
-	filePath := args.FilePath
-	if res, failed := requireAbsPath(filePath); failed {
+	filePath, res, failed := requireAbsPath(args.FilePath, call.Workdir)
+	if failed {
 		return res, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -137,10 +138,9 @@ func readTextResult(filePath, text string, offset, limit int) Result {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(&b, "%6d\t%s", i+offset, line)
+		fmt.Fprintf(&b, "%d\t%s", i+offset, line)
 	}
-	result := b.String()
-	return textResult(fmt.Sprintf("Here's the result of running `cat -n` on %s:\n%s\n", filePath, result))
+	return textResult(b.String())
 }
 
 func validateReadRange(filePath string, offset, limit, n int) (Result, bool) {
