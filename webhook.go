@@ -1,17 +1,19 @@
 package kha
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"iter"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// WebhookVerificationError reports a failed Trigger notification signature
-// check (VerifyWebhookSignature). It is a local validation failure, not an
+// WebhookVerificationError reports a failed Webhook signature check.
+// It is a local validation failure, not an
 // HTTP error: like SessionError it sits next to APIError and carries no
 // status code. Classify with errors.AsType[*WebhookVerificationError]; Reason
 // is diagnostic text, not a stable vocabulary.
@@ -29,6 +31,34 @@ func (e *WebhookVerificationError) Error() string {
 // webhookTolerance is the replay-protection window applied to the
 // Webhook-Timestamp header (standard-webhooks recommends 3–5 minutes).
 const webhookTolerance = 5 * time.Minute
+
+// VerifyProjectWebhookSignature verifies a project Webhook using its full
+// whsec_ secret. Verify the original body before decoding it as WebhookEvent.
+// Trigger notifications continue to use VerifyWebhookSignature and raw secrets.
+func VerifyProjectWebhookSignature(secret, id, timestamp, signatureHeader string, body []byte) error {
+	encoded, ok := strings.CutPrefix(secret, "whsec_")
+	if !ok {
+		return &WebhookVerificationError{Reason: "project secret must start with whsec_"}
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(key) != 32 || base64.StdEncoding.EncodeToString(key) != encoded {
+		return &WebhookVerificationError{Reason: "project secret must encode 32 random bytes using standard Base64"}
+	}
+	return verifyWebhookSignature(string(key), id, timestamp, signatureHeader, body, time.Now())
+}
+
+// All lazily iterates all project Webhook configurations.
+func (s *WebhooksClient) All(ctx context.Context, req ListWebhooksRequest) iter.Seq2[*Webhook, error] {
+	return paginate(ctx, req.PageToken, func(ctx context.Context, token *string) ([]*Webhook, *string, error) {
+		request := req
+		request.PageToken = token
+		response, err := s.List(ctx, request)
+		if err != nil {
+			return nil, nil, err
+		}
+		return response.Body.Items, response.Body.NextPageToken, nil
+	})
+}
 
 // VerifyWebhookSignature verifies one Trigger notification delivery against
 // the standard-webhooks scheme the API documents for TriggerNotification:

@@ -28,6 +28,8 @@ type fakeWorkAPI struct {
 	onPoll      func(w http.ResponseWriter, r *http.Request)
 	onAck       func(w http.ResponseWriter, r *http.Request, body string)
 	onHeartbeat func(w http.ResponseWriter, r *http.Request, body string)
+	onSession   func(w http.ResponseWriter, r *http.Request)
+	onDownload  func(w http.ResponseWriter, r *http.Request)
 	onStop      func(w http.ResponseWriter, r *http.Request, body string)
 	onEvents    func(w http.ResponseWriter, r *http.Request)
 	onSend      func(w http.ResponseWriter, r *http.Request, body string)
@@ -42,6 +44,16 @@ func (f *fakeWorkAPI) serve(t *testing.T) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(f.route))
 	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// serveBubble uses httptest's in-memory listener so timers advance inside synctest.
+func (f *fakeWorkAPI) serveBubble(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewTestServer(t, http.HandlerFunc(f.route))
+	old := http.DefaultTransport
+	http.DefaultTransport = srv.Client().Transport
+	t.Cleanup(func() { http.DefaultTransport = old })
 	return srv.URL
 }
 
@@ -137,6 +149,21 @@ func (f *fakeWorkAPI) route(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/sessions/") && !strings.HasSuffix(path, "/events"):
+		f.record("session", r.Header.Get("Authorization"))
+		if f.onSession != nil {
+			f.onSession(w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"id":"sess_1","agent_id":"agent_1","environment_id":"env_1","status":"idle","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","resolved_skills":[]}`)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/skills/") && strings.HasSuffix(path, "/content"):
+		f.record("download", r.Header.Get("Authorization"))
+		if f.onDownload != nil {
+			f.onDownload(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprint(w, errorEnvelope("not_found_error", "unexpected skill download"))
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/events"):
 		f.record("events", r.Header.Get("Authorization"))
 		if f.onEvents != nil {

@@ -97,7 +97,7 @@ kha sessions pending list "$SESSION_ID" -o json
 - **`running`**: The Agent is still working in the cloud. Watch progress with `attach` or `events --watch`, or poll status/events. Do not resend the same prompt—sending a message while `running` queues an additional user input rather than retrying the active turn.
 - **`idle`**: The turn has finished. Check the `stop_reason`, read the Agent's messages, and download any deliverables. Send a follow-up message if needed.
 - **`pending` queued inputs**: Wait for the queued input to be consumed, or retract an unwanted queued input with `kha sessions pending retract "$SESSION_ID" "$INPUT_ID"`.
-- **`failed` / `session.error`**: Inspect `session.error` events and failed tool results in the event history before fixing inputs/configuration and retrying.
+- **`failed` / `session.error`**: Inspect `session.error` events and failed `agent.tool_result` events in the event history before fixing inputs/configuration and retrying. In `agent.tool_result`, tool output and raw error details live in `data.tool_result.content`; `data.tool_result.structured_content` is populated only when a tool provides a separate display view (such as `artifact` cards from `save_artifact`) and is `[]` otherwise, so fall back to `content` when it is empty.
 
 ### Live streaming, Threads, and Session control
 
@@ -161,7 +161,7 @@ A Session supports up to **16 Vaults** and **8 Memory Stores** (`access` is `"re
 | --- | --- |
 | `model` | Model ID string or `{id, reasoning_effort?, provider?}` (see [agents.md](agents.md#agent-fields)). The provider must match the Session's provider. |
 | `system` | System prompt override string; passing `""` clears the override. |
-| `tools`, `mcp_servers`, `skills`, `plugins` | Same shapes as [Agent fields](agents.md#agent-fields). Supplying a non-empty list replaces that override; passing `[]` removes the override and reverts to the Agent's pinned list; omitting leaves the current override unchanged. |
+| `tools`, `mcp_servers`, `skills`, `plugins` | Same shapes as [Agent fields](agents.md#agent-fields). On update, a non-empty list replaces that override; passing `[]` removes the override and reverts to the Agent's pinned list; omitting leaves the current override unchanged. Tool overrides without an `agent_toolset` keep the bound or current `agent_toolset` (or default to `agent_toolset_20261101`). |
 | `skills[].version` | In Session overrides, omitting `version` pins latest at write time, while `"latest"` resolves dynamically on each wake. |
 | `roster` | **Create only**: `{id, version}[]` resolved to exact Agent versions at creation; rejected on `sessions update`. |
 

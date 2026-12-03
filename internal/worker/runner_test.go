@@ -114,6 +114,91 @@ func TestPollOnceConfirmationAcrossPages(t *testing.T) {
 	}
 }
 
+func TestPollOnceListEventsTimeout(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		hangToken string
+	}{
+		{name: "initial page"},
+		{name: "pagination page", hangToken: "older"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				hung := make(chan time.Duration, 1)
+				client := newTransportClient(t, sendTransport(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Query().Get("page_token") == tt.hangToken {
+						start := time.Now()
+						<-req.Context().Done()
+						hung <- time.Since(start)
+						return nil, req.Context().Err()
+					}
+					return jsonResponse(http.StatusOK, fullDescPage("evt", "older")), nil
+				}))
+				r := newRunner(client, "sess_1", &fakeExecutor{}, "", nil, 0, 0, 0, 0, nil)
+				ctx := t.Context()
+				start := time.Now()
+				err := r.pollOnce(ctx)
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("pollOnce error = %v, want DeadlineExceeded", err)
+				}
+				if !retryable(err) {
+					t.Fatalf("retryable(%v) = false, want true", err)
+				}
+				if elapsed := time.Since(start); elapsed != requestTimeout {
+					t.Fatalf("pollOnce returned after %s, want %s", elapsed, requestTimeout)
+				}
+				if got := <-hung; got != requestTimeout {
+					t.Fatalf("hung ListEvents cancelled after %s, want %s", got, requestTimeout)
+				}
+				if ctx.Err() != nil {
+					t.Fatalf("ListEvents timeout cancelled caller context: %v", ctx.Err())
+				}
+			})
+		})
+	}
+}
+
+func TestRunnerListEventsTimeoutRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := newFakeWorkAPI(t)
+		hung := make(chan time.Duration, 1)
+		fake.onEvents = func(w http.ResponseWriter, r *http.Request) {
+			if fake.count("events") == 1 {
+				start := time.Now()
+				<-r.Context().Done()
+				hung <- time.Since(start)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"items":[%s]}`, sessionStatusJSON("evt_0", "idle"))
+		}
+		capture := &logCapture{}
+		cfg := runTestConfig(t, fake.serveBubble(t), &fakeExecutor{})
+		r := newRunner(cfg.Client, "sess_1", cfg.Executor, "", slog.New(capture),
+			100*time.Millisecond, time.Minute, 50*time.Millisecond, time.Second, nil)
+		ctx := t.Context()
+		start := time.Now()
+		err := r.run(ctx)
+		if !errors.Is(err, errIdleTimeout) {
+			t.Fatalf("run = %v, want errIdleTimeout after retry", err)
+		}
+		if got := <-hung; got != requestTimeout {
+			t.Fatalf("hung ListEvents cancelled after %s, want %s", got, requestTimeout)
+		}
+		if elapsed := time.Since(start); elapsed < requestTimeout || elapsed > requestTimeout+5*time.Second {
+			t.Fatalf("run took %s, want prompt retry after %s", elapsed, requestTimeout)
+		}
+		if !capture.contains("poll failed") {
+			t.Fatalf("missing poll retry warning, got %v", capture.msgs)
+		}
+		if got := fake.count("events"); got < 2 {
+			t.Fatalf("events calls = %d, want retry after timeout", got)
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("ListEvents timeout cancelled caller context: %v", ctx.Err())
+		}
+	})
+}
+
 func TestSendToolResultRetryOutcome(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
@@ -358,11 +443,11 @@ func TestHandleToolUseSkipsClaimOnFatal(t *testing.T) {
 	}
 }
 
-// SessionID and Workdir must reach stateful tools to prevent cross-session state leakage.
+// SessionID, ThreadID, and Workdir must reach stateful tools to prevent cross-session/thread leakage.
 func TestExecutePassesSessionIDToToolCall(t *testing.T) {
 	executor := &fakeExecutor{}
 	r := newRunner(nil, "sess_42", executor, "/tmp/wd", nil, 0, time.Second, 0, 0, nil)
-	res := r.execute(context.Background(), "todo_read", nil)
+	res := r.execute(context.Background(), "sthr_7", "todo_read", nil)
 	if res.IsError {
 		t.Fatalf("execute failed: %+v", res)
 	}
@@ -372,6 +457,9 @@ func TestExecutePassesSessionIDToToolCall(t *testing.T) {
 	call := executor.calls[0]
 	if call.SessionID != "sess_42" {
 		t.Fatalf("Call.SessionID = %q, want sess_42", call.SessionID)
+	}
+	if call.ThreadID != "sthr_7" {
+		t.Fatalf("Call.ThreadID = %q, want sthr_7", call.ThreadID)
 	}
 	if call.Workdir != "/tmp/wd" {
 		t.Fatalf("Call.Workdir = %q, want /tmp/wd", call.Workdir)
@@ -460,4 +548,42 @@ func TestRunExitsOnProtocolError(t *testing.T) {
 			t.Fatalf("ListEvents calls = %d, want 1 (fail fast, no backoff retry)", got)
 		}
 	})
+}
+
+func TestPollOnceDispatches1101SandboxToolsAndSkipsPlatformTools(t *testing.T) {
+	items := []string{
+		toolUseEventJSON("evt_1", "tu_1", "read", `{"path":"a.txt"}`),
+		toolUseEventJSON("evt_2", "tu_2", "write", `{"path":"a.txt","content":"x"}`),
+		toolUseEventJSON("evt_3", "tu_3", "edit", `{"path":"a.txt","old_string":"x","new_string":"y"}`),
+		toolUseEventJSON("evt_4", "tu_4", "bash", `{"command":"echo ok"}`),
+		toolUseEventJSON("evt_5", "tu_5", "glob", `{"pattern":"*.txt"}`),
+		toolUseEventJSON("evt_6", "tu_6", "grep", `{"pattern":"y"}`),
+		toolUseEventJSON("evt_7", "tu_7", "web_search", `{"query":"go"}`),
+		toolUseEventJSON("evt_8", "tu_8", "web_fetch", `{"url":"https://example.com"}`),
+		toolUseEventJSON("evt_9", "tu_9", "save_artifact", `{"path":"a.txt"}`),
+	}
+	tr := &eventsTransport{pages: map[string]string{"": `{"items":[` + strings.Join(items, ",") + `]}`}}
+	executor := &fakeExecutor{}
+	r := newRunner(newTransportClient(t, tr), "sess_1", executor, "", nil, 0, 0, 0, 0, nil)
+	if err := r.pollOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.wg.Wait()
+	if got := executor.callCount(); got != 6 {
+		t.Fatalf("executor calls = %d, want 6", got)
+	}
+	seen := make(map[string]bool)
+	for _, c := range executor.calls {
+		seen[c.Name] = true
+	}
+	for _, want := range []string{"read", "write", "edit", "bash", "glob", "grep"} {
+		if !seen[want] {
+			t.Errorf("missing expected local 1101 tool call %q", want)
+		}
+	}
+	for _, skip := range []string{"web_search", "web_fetch", "save_artifact"} {
+		if seen[skip] {
+			t.Errorf("platform/disabled tool %q must not be dispatched locally", skip)
+		}
+	}
 }

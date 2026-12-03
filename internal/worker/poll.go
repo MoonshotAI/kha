@@ -20,6 +20,9 @@ import (
 	"github.com/MoonshotAI/kha/internal/tools"
 )
 
+// Version is the worker protocol version this build implements.
+const Version = 1
+
 // PollConfig configures a Poller.
 type PollConfig struct {
 	BaseURL string
@@ -107,7 +110,9 @@ func (p *Poller) Run(ctx context.Context) error {
 			p.log.InfoContext(ctx, "no work claimed within max-idle, worker exits", "queue_max_idle", p.cfg.QueueMaxIdle)
 			return nil
 		}
-		result, err := p.cfg.PollClient.WorkItems.Poll(ctx, p.pollParams())
+		pollCtx, cancel := context.WithTimeout(ctx, time.Duration(p.cfg.BlockMs)*time.Millisecond+pollTimeoutSlack)
+		result, err := p.cfg.PollClient.WorkItems.Poll(pollCtx, p.pollParams())
+		cancel()
 		if err != nil {
 			if isLeaseLost(err) {
 				return fmt.Errorf("kha worker: poll rejected: %w", ErrLeaseLost)
@@ -143,7 +148,7 @@ func (p *Poller) Run(ctx context.Context) error {
 }
 
 func (p *Poller) pollParams() kha.PollWorkItemsRequest {
-	params := kha.PollWorkItemsRequest{EnvironmentID: p.cfg.EnvironmentID, WorkerID: p.cfg.WorkerID}
+	params := kha.PollWorkItemsRequest{EnvironmentID: p.cfg.EnvironmentID, WorkerID: p.cfg.WorkerID, WorkerVersion: new(int32(Version))}
 	if p.cfg.BlockMs > 0 {
 		params.BlockMs = new(int32(p.cfg.BlockMs))
 	}
@@ -182,10 +187,13 @@ func (p *Poller) serve(ctx context.Context, item *kha.WorkItem) error {
 	if err != nil {
 		return fmt.Errorf("kha worker: build session client: %w", err)
 	}
-	if _, err := client.WorkItems.Ack(ctx, kha.AckWorkItemHTTPRequest{EnvironmentID: p.cfg.EnvironmentID, ID: item.ID, Body: &kha.AckWorkItemRequest{
+	ackCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	_, err = client.WorkItems.Ack(ackCtx, kha.AckWorkItemHTTPRequest{EnvironmentID: p.cfg.EnvironmentID, ID: item.ID, Body: &kha.AckWorkItemRequest{
 		WorkerID:   p.cfg.WorkerID,
 		Generation: item.Generation,
-	}}); err != nil {
+	}})
+	cancel()
+	if err != nil {
 		log.WarnContext(ctx, "ack failed, dropping delivery", "error", err)
 		return nil
 	}

@@ -333,6 +333,9 @@ func (f *workerRunFake) handler() http.HandlerFunc {
 			}
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/threads"):
 			_, _ = fmt.Fprint(w, `{"items":[{"id":"thr_coord","session_id":"sess_1","status":"idle"}]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions/sess_1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"id":"sess_1","agent_id":"agent_1","environment_id":"env_1","status":"idle","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","resolved_skills":[]}`)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/events"):
 			_, _ = fmt.Fprintf(w, `{"items":[%s,%s]}`, toolUse, idle)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/events"):

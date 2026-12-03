@@ -21,7 +21,8 @@ import (
 
 var errSessionTerminated = errors.New("session terminated")
 
-// Idle settlement requires no new events or in-flight calls and an explicit idle status.
+// Idle settlement requires quiet with no in-flight calls and either an idle
+// status or a fallback grace window.
 var errIdleTimeout = errors.New("session idle timeout")
 
 const (
@@ -152,6 +153,7 @@ func (r *runner) run(ctx context.Context) (runErr error) {
 			// Data-plane 401/412 also means lease loss (the swt expires with its
 			// generation): abandon the work and perform no further unfenced reads or writes.
 			r.log.ErrorContext(ctx, "worker lease lost, exiting", "error", err)
+			r.reportFatal(ErrLeaseLost)
 			return ErrLeaseLost
 		case err != nil && kha.IsProtocolError(err):
 			// Contract/decode errors do not heal with retries: exit fatally and report
@@ -165,8 +167,9 @@ func (r *runner) run(ctx context.Context) (runErr error) {
 		default:
 			failures = 0
 			wait = r.poll
-			if r.maxIdle > 0 && len(r.sem) == 0 && r.sessionIdle &&
-				time.Since(r.lastActivity) > r.maxIdle {
+			quiet := time.Since(r.lastActivity)
+			if r.maxIdle > 0 && len(r.sem) == 0 &&
+				(r.sessionIdle && quiet > r.maxIdle || quiet > max(r.maxIdle*3, 3*time.Minute)) {
 				select {
 				case err := <-r.fatal:
 					return err
@@ -174,7 +177,7 @@ func (r *runner) run(ctx context.Context) (runErr error) {
 					return ctx.Err()
 				default:
 				}
-				r.log.InfoContext(ctx, "session idle, settling work", "max_idle", r.maxIdle)
+				r.log.InfoContext(ctx, "session quiet, settling work", "max_idle", r.maxIdle, "idle_status", r.sessionIdle, "quiet", quiet)
 				return errIdleTimeout
 			}
 		}
@@ -230,7 +233,9 @@ func (r *runner) pollOnce(ctx context.Context) error {
 		Order:    new(kha.EventOrderDesc),
 		PageSize: new(int32(eventPageSize)),
 	}
-	result, err := r.client.Sessions.ListEvents(ctx, params)
+	callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	result, err := r.client.Sessions.ListEvents(callCtx, params)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -250,7 +255,9 @@ func (r *runner) pollOnce(ctx context.Context) error {
 			break
 		}
 		params.PageToken = page.NextPageToken
-		result, err = r.client.Sessions.ListEvents(ctx, params)
+		callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+		result, err = r.client.Sessions.ListEvents(callCtx, params)
+		cancel()
 		if err != nil {
 			return err
 		}
@@ -406,7 +413,7 @@ func (r *runner) dispatchTool(ctx context.Context, threadID, callID, name string
 	log.InfoContext(ctx, "executing tool call")
 	r.wg.Go(func() {
 		defer func() { <-r.sem }()
-		res := r.execute(ctx, name, input)
+		res := r.execute(ctx, threadID, name, input)
 		// Let started result writes finish during shutdown; sendWindow bounds retries
 		// independently of poll cancellation.
 		if err := r.sendToolResult(context.WithoutCancel(ctx), threadID, callID, res); err != nil {
@@ -426,13 +433,19 @@ func (r *runner) dispatchTool(ctx context.Context, threadID, callID, name string
 
 // execute dispatches one call to a local tool; framework-level errors (including
 // unknown tools and ctx cancellation) become IsError results for the model.
-func (r *runner) execute(ctx context.Context, name string, input json.RawMessage) tools.Result {
+func (r *runner) execute(ctx context.Context, threadID, name string, input json.RawMessage) tools.Result {
 	if err := ctx.Err(); err != nil {
 		return errorResult(err.Error())
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.toolTimeout)
 	defer cancel()
-	res, err := r.executor.Execute(ctx, tools.Call{Name: name, Input: input, Workdir: r.workdir, SessionID: r.sessionID})
+	res, err := r.executor.Execute(ctx, tools.Call{
+		Name:      name,
+		Input:     input,
+		Workdir:   r.workdir,
+		SessionID: r.sessionID,
+		ThreadID:  threadID,
+	})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return errorResult(fmt.Sprintf("tool %q timed out after %s", name, r.toolTimeout))

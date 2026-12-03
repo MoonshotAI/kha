@@ -24,9 +24,11 @@ func (e *executor) editFile(ctx context.Context, call Call) (Result, error) {
 	if err := parseArgs(call.Input, &args, "file_path", "old_string", "new_string"); err != nil {
 		return errResult("invalid arguments: %v. Please fix the JSON arguments and retry.", err), nil
 	}
-	if res, failed := requireAbsPath(args.FilePath); failed {
+	filePath, res, failed := requireAbsPath(args.FilePath, call.Workdir)
+	if failed {
 		return res, nil
 	}
+	args.FilePath = filePath
 	if args.OldString == args.NewString {
 		return errResult("Error: old_string and new_string must be different."), nil
 	}

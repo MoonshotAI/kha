@@ -18,14 +18,17 @@ type writeFileArgs struct {
 }
 
 // As on the platform, reading an existing file first is prompt guidance, not enforced.
-func (e *executor) writeFile(ctx context.Context, call Call) (Result, error) {
+// Both write_file (20260901) and write (20261101) share this implementation.
+func (e *executor) writeFile(ctx context.Context, call Call, v2 bool) (Result, error) {
 	var args writeFileArgs
 	if err := parseArgs(call.Input, &args, "file_path", "content"); err != nil {
 		return errResult("invalid arguments: %v. Please fix the JSON arguments and retry.", err), nil
 	}
-	if res, failed := requireAbsPath(args.FilePath); failed {
+	filePath, res, failed := requireAbsPath(args.FilePath, call.Workdir)
+	if failed {
 		return res, nil
 	}
+	args.FilePath = filePath
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -69,6 +72,9 @@ func (e *executor) writeFile(ctx context.Context, call Call) (Result, error) {
 			args.FilePath, werr), nil
 	}
 
+	if v2 {
+		return textResult("File written successfully: " + args.FilePath), nil
+	}
 	text := fmt.Sprintf("File %s has been written successfully.", args.FilePath)
 	return textResult(text), nil
 }

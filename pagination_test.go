@@ -328,6 +328,9 @@ func TestPaginationRoutes(t *testing.T) {
 		{"work items", "/v1/environments/e/work", func(t *testing.T, c *Client) int {
 			return countItems(t, c.WorkItems.All(t.Context(), ListWorkRequest{EnvironmentID: "e"}))
 		}},
+		{"webhooks", "/v1/webhooks", func(t *testing.T, c *Client) int {
+			return countItems(t, c.Webhooks.All(t.Context(), ListWebhooksRequest{}))
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

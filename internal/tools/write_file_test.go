@@ -87,6 +87,31 @@ func TestWriteFileErrors(t *testing.T) {
 	}
 }
 
+func TestWriteV2OK(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "sub", "a.txt")
+	ex := NewExecutor(0)
+	res, err := ex.Execute(context.Background(), mustCall(toolWrite,
+		fmt.Sprintf(`{"file_path":%q,"content":"hello"}`, p)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("unexpected error result: %+v", res)
+	}
+	want := "File written successfully: " + p
+	if onlyText(t, res.Content) != want {
+		t.Fatalf("got %q, want %q", onlyText(t, res.Content), want)
+	}
+	res, err = ex.Execute(context.Background(), mustCall(toolWrite,
+		fmt.Sprintf(`{"file_path":%q,"content":" world","append":true}`, p)))
+	if err != nil || res.IsError {
+		t.Fatalf("append failed: res=%+v err=%v", res, err)
+	}
+	if data, err := os.ReadFile(p); err != nil || string(data) != "hello world" {
+		t.Fatalf("content = %q, %v", data, err)
+	}
+}
+
 func TestWriteFileCtxCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

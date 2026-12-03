@@ -12,7 +12,7 @@ system: |
   Save requested reports as Artifacts and mention their filenames in your reply.
 tools:
   - type: agent_toolset
-    name: default_toolset_20260901
+    name: agent_toolset_20261101
 ```
 
 ```sh
@@ -70,7 +70,7 @@ Use scalar flags for basic settings or `--file` for nested JSON/YAML configurati
 | `multiagent` | `{agents: [...]}` subagent roster, resolved at write time. | `--multiagent '{...}'`, or `--file` |
 | `version` | **Update only**: current version for conflict detection (`409`). | `--version` |
 
-- **Update semantics**: Omitted fields stay unchanged. Arrays and `metadata` replace whole collections when present (`[]` and `{}` clear them; `{multiagent: {agents: []}}` clears the roster). Do not resubmit raw `agents get` output wholesale—construct update payloads from writable fields plus `version`.
+- **Update semantics**: Omitted fields stay unchanged. Arrays and `metadata` replace whole collections when present (`[]` and `{}` clear them; for `tools`, `[]` or omitting `agent_toolset` keeps the current `agent_toolset`; `{multiagent: {agents: []}}` clears the roster). Do not resubmit raw `agents get` output wholesale—construct update payloads from writable fields plus `version`.
 - **Repeatable binding flags**:
   ```sh
   kha agents create --name analyst --model kimi-k3.1-pro --system-file system.md \
@@ -82,7 +82,7 @@ Use scalar flags for basic settings or `--file` for nested JSON/YAML configurati
 
 ### Tools, MCP Servers, and Multiagent Roster
 
-- **Built-in toolset**: `{type: "agent_toolset", name: "default_toolset_20260901"}` (`read_file`, `write_file`, `edit_file`, `shell`, `ipython`, `todo_read`, `todo_write`, `web_search`, `web_open_url`, `search_image_by_text`, `search_image_by_image`, `save_artifact`).
+- **Built-in toolsets**: Omitting `agent_toolset` on create defaults to `agent_toolset_20261101` (`read`, `write`, `edit`, `bash`, `glob`, `grep`, `web_search`, `web_fetch`, `save_artifact`); declare `agent_toolset_20260901` for legacy tools (`default_toolset_20260901` is still accepted as a deprecated alias of `agent_toolset_20260901`). Self-hosted Environments support both `agent_toolset_20260901` and `agent_toolset_20261101` (`save_artifact` is disabled on self-hosted Environments, and local `read` supports text files only — use `bash` to inspect media or convert PDF/Office files). Replacing Agent tools or overriding Session tools without an `agent_toolset` keeps the current (or bound Agent's) `agent_toolset`; at most one sandbox toolset is allowed per `tools` list. To disable all built-in tools, keep `agent_toolset` with `default_config: {enabled: false}`.
 - **MCP toolset**: `{type: "mcp_toolset", mcp_server_name: "<name from mcp_servers>"}`.
 - Both accept `default_config: {enabled?, permission_policy?, load_mode?}` and `configs: [{name, enabled?, permission_policy?, load_mode?, result_hint?}]` (`permission_policy` is `"always_allow"`; `load_mode` is `"eager"` or `"on_demand"`).
 - **MCP `headers`**: For non-secret routing headers only (authentication belongs in Vaults; see [bindings.md](bindings.md)). On update, unchanged `name`/`type`/`url` with omitted or empty `headers` preserves stored headers; non-empty `headers` replaces them, and `""` deletes a key.
@@ -96,9 +96,9 @@ model:
 system: Cite primary sources and save the final report as an Artifact.
 tools:
   - type: agent_toolset
-    name: default_toolset_20260901
+    name: agent_toolset_20261101
     configs:
-      - name: shell
+      - name: bash
         enabled: false
       - name: web_search
         load_mode: on_demand

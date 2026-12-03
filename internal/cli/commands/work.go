@@ -12,6 +12,7 @@ import (
 	kha "github.com/MoonshotAI/kha"
 	"github.com/MoonshotAI/kha/internal/cli/output"
 	"github.com/MoonshotAI/kha/internal/creds"
+	"github.com/MoonshotAI/kha/internal/worker"
 )
 
 var workItemStatusNames = []string{
@@ -241,7 +242,7 @@ func newWorkStatsCmd(g *globalFlags) *cobra.Command {
 func newWorkPollCmd(g *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               "poll <environment-id>",
-		Short:             "Claim the oldest queued WorkItem (leased until ack, heartbeat or reclaim)",
+		Short:             "Claim the oldest compatible queued WorkItem (leased until ack, heartbeat or reclaim)",
 		Long:              "Claim once without acknowledging or executing the work.\nFor continuous consumption with ack and execution, use kha worker poll.\nUnacknowledged deliveries may be reclaimed after the platform ack window (default 5s).\nThe printed SECRET column is the session's lease credential: protect it like a password and keep it out of logs and shared output.",
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: environmentIDCompletion,
@@ -261,7 +262,7 @@ func newWorkPollCmd(g *globalFlags) *cobra.Command {
 		if block < 0 || block > 999*time.Millisecond {
 			return errUsage("--block must be between 0 and 999ms, got %s", block)
 		}
-		params := kha.PollWorkItemsRequest{EnvironmentID: args[0], WorkerID: workerID}
+		params := kha.PollWorkItemsRequest{EnvironmentID: args[0], WorkerID: workerID, WorkerVersion: new(int32(worker.Version))}
 		if cmd.Flags().Changed("block") {
 			params.BlockMs = new(int32(block.Milliseconds()))
 		}
@@ -282,7 +283,7 @@ func newWorkPollCmd(g *globalFlags) *cobra.Command {
 		item := itemResult.Body
 		if item == nil {
 			// No claimable work within budget is a normal poll result.
-			note(cmd, "no queued work in environment %s", args[0])
+			note(cmd, "no compatible work in environment %s", args[0])
 			return nil
 		}
 		note(cmd, "claimed work item %s (session %s, generation %d)", item.ID, item.SessionID, item.Generation)
